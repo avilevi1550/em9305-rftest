@@ -1,0 +1,7 @@
+# Copyright (c) 2026 Avi Levi
+# SPDX-License-Identifier: Apache-2.0
+
+name: em9305-rftest
+build:
+  cmake: .
+  kconfig: Kconfig

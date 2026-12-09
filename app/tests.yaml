@@ -1,0 +1,19 @@
+# Copyright (c) 2026 Avi Levi
+# SPDX-License-Identifier: Apache-2.0
+
+sample:
+  name: EM9305 RF test shell
+common:
+  harness: console
+  harness_config:
+    type: one_line
+    regex:
+      - "EM9305 RF test ready"
+tests:
+  em9305.app:
+    platform_allow:
+      - max32660evsys
+      - native_sim
+      - native_sim/native/64
+    integration_platforms:
+      - max32660evsys

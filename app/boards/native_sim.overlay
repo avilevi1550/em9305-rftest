@@ -1,0 +1,31 @@
+/*
+ * Copyright (c) 2026 Avi Levi
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Demo on native_sim: Zephyr's H:4 driver on a UART emulator, with the
+ * EM9305 emulator (CONFIG_EM9305_EMUL) on the other end of it.
+ */
+
+/ {
+	chosen {
+		zephyr,bt-hci = &bt_hci_uart;
+	};
+
+	euart0: uart-emul {
+		compatible = "zephyr,uart-emul";
+		current-speed = <921600>;
+		rx-fifo-size = <512>;
+		tx-fifo-size = <512>;
+		status = "okay";
+
+		bt_hci_uart: bt_hci_uart {
+			compatible = "zephyr,bt-hci-uart";
+			status = "okay";
+		};
+	};
+};
+
+&bt_hci_userchan {
+	status = "disabled";
+};

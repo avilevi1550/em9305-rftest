@@ -1,0 +1,4 @@
+# Copyright (c) 2026 Avi Levi
+# SPDX-License-Identifier: Apache-2.0
+build/
+twister-out*/
