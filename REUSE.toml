@@ -1,0 +1,6 @@
+# Copyright (c) 2026 Avi Levi
+# SPDX-License-Identifier: Apache-2.0
+
+# REUSE configuration (read by Zephyr's LicenseAndCopyrightCheck).
+# Every file carries its own SPDX header, so no annotations are needed.
+version = 1

@@ -1,0 +1,37 @@
+/*
+ * Copyright (c) 2026 Avi Levi
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * EM9305 on UART0: P0.4 = TX (to EM9305 RX), P0.5 = RX (from EM9305 TX).
+ * 921600 baud, 8N1, no flow control. The console and shell stay on UART1.
+ *
+ * The EM9305 is an ordinary HCI controller on Zephyr's H:4 driver. The
+ * RF test module reaches it through zephyr,bt-hci; a board that already
+ * has such a node needs nothing from this file.
+ */
+
+/ {
+	chosen {
+		zephyr,bt-hci = &bt_hci_uart;
+	};
+};
+
+&uart0 {
+	pinctrl-0 = <&uart0_tx_p0_4 &uart0_rx_p0_5>;
+	pinctrl-names = "default";
+	current-speed = <921600>;
+	data-bits = <8>;
+	parity = "none";
+	stop-bits = "1";
+	/* no hw-flow-control: RTS/CTS (P0.7/P0.6) are not used */
+	status = "okay";
+
+	bt_hci_uart: bt_hci_uart {
+		compatible = "zephyr,bt-hci-uart";
+		/* Wire the EM9305 reset line and uncomment, for example:
+		 * reset-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;
+		 */
+		status = "okay";
+	};
+};

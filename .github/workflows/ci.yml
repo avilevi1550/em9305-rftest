@@ -1,0 +1,381 @@
+# Copyright (c) 2026 Avi Levi
+# SPDX-License-Identifier: Apache-2.0
+#
+# CI for the em9305-rftest module. The jobs follow Zephyr's own workflows:
+#
+#   compliance    <- zephyr .github/workflows/compliance.yml (pull requests)
+#   build         <- zephyr twister.yaml "twister-build", build only (stage 1)
+#   test          <- zephyr twister.yaml + codecov.yaml: run what can run on
+#                    native_sim, collect coverage (stage 2)
+#   test-results  <- zephyr twister.yaml "twister-test-results": publish
+#                    the JUnit reports as GitHub checks
+#
+# The workspace comes from this repo's west.yml (Zephyr v4.5.0):
+#   $GITHUB_WORKSPACE/em9305-rftest   this repo
+#   $GITHUB_WORKSPACE/zephyr          zephyr
+#   $GITHUB_WORKSPACE/modules/...     hal_adi, cmsis, cmsis_6
+#
+# Action SHAs are the ones Zephyr v4.5.0's workflows pin.
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  MODULE: em9305-rftest
+  # Test roots and platforms shared by both twister stages.
+  TWISTER_TESTS: -T em9305-rftest/app -T em9305-rftest/tests
+  COVERAGE_PLATFORMS: --coverage-platform native_sim --coverage-platform native_sim/native/64
+  TWISTER_COMMON: --force-color --inline-logs -v -O twister-out
+
+jobs:
+  compliance:
+    name: Compliance checks (PR)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: em9305-rftest
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12
+
+      - name: West setup (zephyr only)
+        run: |
+          pip install west
+          west init -l em9305-rftest
+          west update -o=--depth=1 -n zephyr
+
+      - name: Install Python packages
+        run: |
+          pip install -r zephyr/scripts/requirements-actions.txt --require-hashes
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "lts/*"
+
+      - name: Install Node dependencies (dts-linter)
+        run: npm --prefix zephyr/scripts/ci ci --ignore-scripts
+
+      - name: Run compliance checks
+        id: compliance
+        continue-on-error: true
+        working-directory: em9305-rftest
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        # Kconfig*, Maintainers and ImageSize checks only apply to the zephyr
+        # tree itself; Kconfig is still checked by every build.
+        run: |
+          export ZEPHYR_BASE=${GITHUB_WORKSPACE}/zephyr
+          git config diff.renameLimit 10000
+          ${ZEPHYR_BASE}/scripts/ci/check_compliance.py --annotate \
+            -e Kconfig -e KconfigBasic -e KconfigBasicNoModules -e KconfigHWMv2 \
+            -e SysbuildKconfig -e SysbuildKconfigBasic -e SysbuildKconfigBasicNoModules \
+            -e MaintainersFormat -e ModulesMaintainers -e ImageSize -e SphinxLint \
+            -c origin/${BASE_REF}..
+
+      - name: Upload compliance results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compliance.xml
+          path: em9305-rftest/compliance.xml
+          if-no-files-found: ignore
+
+      # Same rule as zephyr's "check-warns" step: ClangFormat and
+      # LicenseAndCopyrightCheck only warn, every other finding fails.
+      - name: Check warnings and errors
+        working-directory: em9305-rftest
+        run: |
+          if [[ ! -s compliance.xml ]]; then
+            exit 1
+          fi
+          warns=("ClangFormat" "LicenseAndCopyrightCheck")
+          files=($(${GITHUB_WORKSPACE}/zephyr/scripts/ci/check_compliance.py -l))
+          exit=0
+          for file in "${files[@]}"; do
+            f="${file}.txt"
+            if [[ -s $f ]]; then
+              results=$(cat $f)
+              results="${results//'%'/'%25'}"
+              results="${results//$'\n'/'%0A'}"
+              results="${results//$'\r'/'%0D'}"
+              if [[ " ${warns[*]} " == *" ${file} "* ]]; then
+                echo "::warning file=${f}::$results"
+              else
+                echo "::error file=${f}::$results"
+                exit=1
+              fi
+            fi
+          done
+          if [[ "${exit}" == "1" ]]; then
+            echo "Compliance errors: see the \"Run compliance checks\" step."
+            exit 1
+          fi
+
+  build:
+    name: Build (stage 1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: em9305-rftest
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12
+
+      - name: Set up Zephyr workspace
+        uses: zephyrproject-rtos/action-zephyr-setup@cc223fe61661d8573c1cd3f95f72f90cce729ae9 # v1.0.16
+        with:
+          app-path: em9305-rftest
+          toolchains: arm-zephyr-eabi
+          ccache-cache-key: em9305-build
+
+      - name: Install 32-bit host toolchain for native_sim
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib g++-multilib
+
+      # Everything is built, nothing runs. The native_sim builds carry gcov
+      # instrumentation so stage 2 can collect coverage without rebuilding.
+      - name: Build all scenarios with twister
+        run: |
+          west twister ${TWISTER_TESTS} \
+            -p max32660evsys -p native_sim -p native_sim/native/64 \
+            --build-only --enable-coverage ${COVERAGE_PLATFORMS} \
+            ${TWISTER_COMMON}
+
+      - name: Summarize build failures
+        if: failure() && hashFiles('twister-out/twister.json') != ''
+        run: |
+          python3 zephyr/scripts/ci/twister_report_analyzer.py twister-out/twister.json \
+            --long-summary --platforms --output-md errors.md
+          if [[ -s errors.md ]]; then
+            echo '### Build errors' >> $GITHUB_STEP_SUMMARY
+            cat errors.md >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Upload build results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-results
+          if-no-files-found: ignore
+          path: |
+            twister-out/twister.xml
+            twister-out/twister.json
+            twister-out/twister.log
+
+      - name: Upload max32660evsys firmware
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-max32660evsys
+          path: |
+            twister-out/max32660evsys*/**/em9305.app/zephyr/zephyr.elf
+            twister-out/max32660evsys*/**/em9305.app/zephyr/zephyr.hex
+            twister-out/max32660evsys*/**/em9305.app/zephyr/zephyr.bin
+
+      # upload-artifact drops file modes (zephyr.exe must stay executable)
+      # and hidden files (zephyr/.config), so the builds travel as a tarball.
+      # Objects and archives are not needed to run or for gcov.
+      - name: Pack builds for stage 2
+        run: |
+          tar --exclude='*.obj' --exclude='*.a' -czf twister-builds.tgz twister-out
+
+      - name: Upload builds for stage 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: twister-builds
+          path: twister-builds.tgz
+          retention-days: 3
+
+  test:
+    name: Run and coverage (stage 2)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: em9305-rftest
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12
+
+      - name: Set up Zephyr workspace
+        uses: zephyrproject-rtos/action-zephyr-setup@cc223fe61661d8573c1cd3f95f72f90cce729ae9 # v1.0.16
+        with:
+          app-path: em9305-rftest
+          toolchains: arm-zephyr-eabi
+          ccache-cache-key: em9305-test
+
+      - name: Install 32-bit host libraries for native_sim
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-multilib g++-multilib
+
+      - name: Download builds from stage 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: twister-builds
+
+      - name: Unpack builds
+        run: tar -xzf twister-builds.tgz
+
+      # --test-only runs the stage 1 builds that can run here (native_sim);
+      # max32660evsys needs a board and is skipped.
+      - name: Run tests with twister
+        run: |
+          west twister ${TWISTER_TESTS} \
+            -p native_sim -p native_sim/native/64 \
+            --test-only \
+            --coverage ${COVERAGE_PLATFORMS} --coverage-tool gcovr \
+            --coverage-basedir em9305-rftest --coverage-formats html,xml \
+            ${TWISTER_COMMON}
+
+      - name: Summarize test failures
+        if: failure() && hashFiles('twister-out/twister.json') != ''
+        run: |
+          python3 zephyr/scripts/ci/twister_report_analyzer.py twister-out/twister.json \
+            --long-summary --platforms --output-md errors.md
+          if [[ -s errors.md ]]; then
+            echo '### Test failures' >> $GITHUB_STEP_SUMMARY
+            cat errors.md >> $GITHUB_STEP_SUMMARY
+          fi
+
+      # twister's report covers every module source it saw (app, emulator).
+      # Narrow it to the driver, like zephyr's codecov job merges and
+      # filters twister's coverage.json with gcovr.
+      - name: Driver coverage report
+        if: ${{ !cancelled() && hashFiles('twister-out/coverage.json') != '' }}
+        run: |
+          mkdir -p coverage
+          gcovr -r em9305-rftest --add-tracefile twister-out/coverage.json \
+            --filter em9305-rftest/drivers/em9305/ --exclude '.*_emul\.c' \
+            --txt \
+            --markdown coverage/summary.md \
+            --html-details coverage/index.html \
+            --cobertura coverage/cobertura.xml
+          echo '### EM9305 driver coverage' >> $GITHUB_STEP_SUMMARY
+          sed -n '/Overall coverage/,$p' coverage/summary.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results
+          if-no-files-found: ignore
+          path: |
+            twister-out/twister_report.xml
+            twister-out/twister.xml
+            twister-out/twister.json
+            twister-out/twister.log
+
+      - name: Upload coverage reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          if-no-files-found: ignore
+          path: |
+            coverage
+            twister-out/coverage
+            twister-out/coverage.json
+
+      - name: Upload coverage to Codecov
+        if: ${{ !cancelled() && github.event_name == 'push' && env.CODECOV_TOKEN != '' }}
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage/cobertura.xml
+          token: ${{ env.CODECOV_TOKEN }}
+
+  test-results:
+    name: Publish test results
+    needs:
+      - build
+      - test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      checks: write # to create the check runs with the results
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12
+
+      - name: Download results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "*-results"
+          path: artifacts
+
+      # Version pinned in zephyr v4.5.0's requirements-actions.txt.
+      - name: Make HTML reports
+        run: |
+          pip install junit2html==31.1.4
+          mkdir -p reports
+          [[ -f artifacts/build-results/twister.xml ]] && \
+            junit2html artifacts/build-results/twister.xml reports/build.html
+          [[ -f artifacts/test-results/twister_report.xml ]] && \
+            junit2html artifacts/test-results/twister_report.xml reports/tests.html
+          true
+
+      - name: Upload HTML reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports-html
+          if-no-files-found: ignore
+          path: reports
+
+      # One entry per build configuration.
+      - name: Publish build results
+        uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
+        with:
+          check_name: Build Results
+          files: artifacts/build-results/twister.xml
+          comment_mode: off
+
+      # One entry per ztest test case.
+      - name: Publish test results
+        uses: EnricoMi/publish-unit-test-result-action@da5b7be67623cd59bbbd1a0ce4f022050a55605f # v2.26.0
+        with:
+          check_name: Unit Test Results
+          files: artifacts/test-results/twister_report.xml
+          comment_mode: off

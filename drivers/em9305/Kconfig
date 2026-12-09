@@ -1,0 +1,75 @@
+# Copyright (c) 2026 Avi Levi
+# SPDX-License-Identifier: Apache-2.0
+
+menuconfig EM9305
+	bool "EM9305 RF test commands"
+	depends on BT
+	help
+	  RF test commands for an EM Microelectronic EM9305: carrier wave,
+	  channel and TX power control, and direct test mode packet TX and RX.
+	  The commands go to the controller through the Bluetooth host
+	  (bt_hci_cmd_send_sync()), over the HCI driver that the board's
+	  zephyr,bt-hci chosen node selects, such as zephyr,bt-hci-uart.
+
+if EM9305
+
+config EM9305_DEFAULT_CHANNEL
+	int "BLE channel index at boot"
+	default 19
+	range 0 39
+	help
+	  Channel index 0-39 used until "em9305 freq" changes it. Index 19 is
+	  2444 MHz.
+
+config EM9305_TX_POWER_MIN_DBM
+	int "Lowest TX power accepted (dBm)"
+	default -20
+	range -28 20
+
+config EM9305_TX_POWER_MAX_DBM
+	int "Highest TX power accepted (dBm)"
+	default 10
+	range -28 20
+
+config EM9305_TX_POWER_DEFAULT_DBM
+	int "TX power at boot (dBm)"
+	default 0
+	range -28 20
+
+config EM9305_SHELL
+	bool "Shell commands"
+	default y
+	depends on SHELL
+	help
+	  Adds the "em9305" shell command.
+
+config EM9305_SHELL_TIMER_STACK_SIZE
+	int "Stack size of the time limit work queue"
+	default 2048
+	depends on EM9305_SHELL
+	help
+	  "em9305 tx start" and "em9305 rx start" take an optional time
+	  limit. A work queue of its own stops the test when it runs out and
+	  prints the results. It starts at the first time limit.
+
+config EM9305_SHELL_TIMER_PRIORITY
+	int "Priority of the time limit work queue"
+	default 10
+	depends on EM9305_SHELL
+
+config EM9305_EMUL
+	bool "EM9305 emulator on a UART emulator"
+	depends on UART_EMUL
+	depends on DT_HAS_ZEPHYR_BT_HCI_UART_ENABLED
+	help
+	  Emulates the EM9305 behind a zephyr,uart-emul device. The node that
+	  the zephyr,bt-hci chosen node points to must be a zephyr,bt-hci-uart
+	  child of that UART emulator, so the Bluetooth host and its H:4
+	  driver talk to the emulator as they would to the chip. For tests and
+	  demos on native_sim.
+
+module = EM9305
+module-str = em9305
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # EM9305
